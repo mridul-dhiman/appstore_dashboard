@@ -1,10 +1,9 @@
 import 'asc_client.dart';
-import 'iap_editor.dart' show iapSubmissionBody;
 import 'models.dart';
 import 'submission.dart';
 
-/// What a review submission item is. Apple's API names four kinds; anything else (it also lists in-app purchases that
-/// went with a version, without saying which) is [other].
+/// What a review submission item is. An in-app purchase goes to review as one of its versions (API 4.4.1); anything the
+/// API does not name is [other].
 enum DraftItemKind { version, event, productPage, experiment, inAppPurchase, other }
 
 const draftKindLabels = {
@@ -21,6 +20,7 @@ const _itemRelationship = {
   DraftItemKind.version: ('appStoreVersion', 'appStoreVersions'),
   DraftItemKind.event: ('appEvent', 'appEvents'),
   DraftItemKind.productPage: ('appCustomProductPageVersion', 'appCustomProductPageVersions'),
+  DraftItemKind.inAppPurchase: ('inAppPurchaseVersion', 'inAppPurchaseVersions'),
 };
 
 /// One row: an item in the draft, or something that could be added to it.
@@ -39,7 +39,7 @@ class DraftEntry {
 
   final DraftItemKind kind;
 
-  /// The version, event or product page version this is about.
+  /// The version, event, product page version or in-app purchase version this is about.
   final String targetId;
   final String name;
   final String? detail;
@@ -91,8 +91,7 @@ class DraftOverview {
   final Resource? draft;
   final List<DraftEntry> items;
 
-  /// Things that could be added: versions, events and product pages Apple would take, plus ready in-app purchases,
-  /// which go to review through their own submission instead.
+  /// Things that could be added: versions, events, product pages and in-app purchases Apple would take.
   final List<DraftEntry> addable;
 
   /// Submissions with App Review now (waiting, in review, or sent back with unresolved issues), with their items.
@@ -130,6 +129,42 @@ String? _pageProblem(Resource v) => switch (v.str('state')) {
   final s => 'Page is ${prettyState(s)}',
 };
 
+/// In-app purchase version states Apple takes into a review submission.
+const iapSubmittableVersionStates = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED'};
+
+/// The app's in-app purchases with their versions: each version id → its in-app purchase.
+class IapVersions {
+  IapVersions(this.page);
+  final ResourcePage page;
+
+  late final Map<String, Resource> byVersion = {
+    for (final i in page.data)
+      for (final v in i.relIds('versions')) v: i,
+  };
+
+  Resource? version(String id) => page.inc('inAppPurchaseVersions', id);
+
+  /// The version of [iap] that can go to review, if any.
+  Resource? submittable(Resource iap) => [
+    for (final v in iap.relIds('versions'))
+      if (version(v) case final r? when iapSubmittableVersionStates.contains(r.str('state'))) r,
+  ].firstOrNull;
+}
+
+Future<IapVersions> loadIapVersions(AscClient c, String appId) async => IapVersions(
+  await c.all('/v1/apps/$appId/inAppPurchasesV2', {
+    'limit': '200',
+    'include': 'versions',
+    'fields[inAppPurchases]': 'name,productId,inAppPurchaseType,state,versions',
+    'fields[inAppPurchaseVersions]': 'version,state',
+  }, 2),
+);
+
+String _iapDetail(Resource i) => '${i.str('productId')} · ${prettyState(i.str('inAppPurchaseType'))}';
+
+/// In-app purchase states whose submittable version can go to review: ready, or sent back by App Review.
+const _iapReviewableStates = {'READY_TO_SUBMIT', 'DEVELOPER_ACTION_NEEDED', 'REJECTED'};
+
 String _actorName(Resource? a) {
   if (a == null) return '';
   final name = [a.str('userFirstName'), a.str('userLastName')].whereType<String>().join(' ').trim();
@@ -146,16 +181,13 @@ Future<DraftOverview> loadDraftOverview(AscClient c, String appId, {String platf
         .page('/v1/apps/$appId/appCustomProductPages', {'limit': '50', 'include': 'appCustomProductPageVersions'})
         .then<ResourcePage?>((p) => p)
         .catchError((_) => null),
-    c
-        .all('/v1/apps/$appId/inAppPurchasesV2', {'limit': '200', 'filter[state]': 'READY_TO_SUBMIT'}, 2)
-        .then<ResourcePage?>((p) => p)
-        .catchError((_) => null),
+    loadIapVersions(c, appId).then<IapVersions?>((p) => p).catchError((_) => null),
   ]);
   final subs = r[0] as ResourcePage;
   final versions = r[1] as ResourcePage;
   final events = (r[2] as ResourcePage?)?.data ?? const <Resource>[];
   final pages = r[3] as ResourcePage?;
-  final iaps = (r[4] as ResourcePage?)?.data ?? const <Resource>[];
+  final iaps = r[4] as IapVersions?;
 
   Resource? buildOf(Resource v) => versions.inc('builds', v.relId('build'));
   final pageNameByVersion = <String, String>{};
@@ -168,7 +200,9 @@ Future<DraftOverview> loadDraftOverview(AscClient c, String appId, {String platf
   }
 
   final draft = subs.data.where((s) => s.str('state') == 'READY_FOR_REVIEW').firstOrNull;
-  final items = draft == null ? <DraftEntry>[] : await loadSubmissionItems(c, draft.id, versions: versions, pageNames: pageNameByVersion);
+  final items = draft == null
+      ? <DraftEntry>[]
+      : await loadSubmissionItems(c, draft.id, versions: versions, pageNames: pageNameByVersion, iaps: iaps);
 
   PastSubmission past(Resource s, {List<DraftEntry>? items}) => PastSubmission(
     id: s.id,
@@ -189,6 +223,7 @@ Future<DraftOverview> loadDraftOverview(AscClient c, String appId, {String platf
           s.id,
           versions: versions,
           pageNames: pageNameByVersion,
+          iaps: iaps,
           checkReady: false,
         ).then((items) => past(subs.data.firstWhere((r) => r.id == s.id), items: items)),
   ]);
@@ -227,15 +262,17 @@ Future<DraftOverview> loadDraftOverview(AscClient c, String appId, {String platf
           problem: _pageProblem(v),
           target: v,
         ),
-    for (final i in iaps)
-      DraftEntry(
-        kind: DraftItemKind.inAppPurchase,
-        targetId: i.id,
-        name: i.str('name') ?? i.str('productId') ?? i.id,
-        detail: '${i.str('productId')} · ${prettyState(i.str('inAppPurchaseType'))}',
-        state: i.str('state'),
-        target: i,
-      ),
+    for (final i in iaps?.page.data ?? const <Resource>[])
+      if (_iapReviewableStates.contains(i.str('state')))
+        if (iaps!.submittable(i) case final v? when !inDraft.contains(v.id))
+          DraftEntry(
+            kind: DraftItemKind.inAppPurchase,
+            targetId: v.id,
+            name: i.str('name') ?? i.str('productId') ?? i.id,
+            detail: _iapDetail(i),
+            state: i.str('state'),
+            target: i,
+          ),
   ];
 
   return DraftOverview(
@@ -252,18 +289,19 @@ Future<DraftOverview> loadDraftOverview(AscClient c, String appId, {String platf
   );
 }
 
-/// The items of one submission. [versions] (with builds included) and [pageNames] save requests when the caller has
-/// them already. With [checkReady] false (submissions already sent) nothing is judged and no builds are looked up
+/// The items of one submission. [versions] (with builds included), [pageNames] and [iaps] save requests when the caller
+/// has them already; without [iaps] an in-app purchase is named by its version id. With [checkReady] false (submissions already sent) nothing is judged and no builds are looked up
 /// beyond what [versions] holds.
 Future<List<DraftEntry>> loadSubmissionItems(
   AscClient c,
   String submissionId, {
   ResourcePage? versions,
   Map<String, String> pageNames = const {},
+  IapVersions? iaps,
   bool checkReady = true,
 }) async {
   final p = await c.all('/v1/reviewSubmissions/$submissionId/items', {
-    'include': 'appStoreVersion,appCustomProductPageVersion,appEvent,appStoreVersionExperiment',
+    'include': 'appStoreVersion,appCustomProductPageVersion,appEvent,appStoreVersionExperiment,inAppPurchaseVersion',
     'limit': '50',
   }, 4);
   Resource? knownBuild(String versionId) {
@@ -336,16 +374,24 @@ Future<List<DraftEntry>> loadSubmissionItems(
           target: x,
         ),
       );
-    } else {
+    } else if (i.relId('inAppPurchaseVersion') case final id?) {
+      final iap = iaps?.byVersion[id];
+      final v = p.inc('inAppPurchaseVersions', id) ?? iaps?.version(id);
       items.add(
         DraftEntry(
-          kind: DraftItemKind.other,
-          targetId: i.id,
-          name: 'Not identified by the API',
-          detail: 'Often an in-app purchase that goes with the version',
+          kind: DraftItemKind.inAppPurchase,
+          targetId: id,
+          name: iap?.str('name') ?? iap?.str('productId') ?? 'In-app purchase',
+          detail: iap == null ? null : _iapDetail(iap),
+          state: v?.str('state'),
           itemId: i.id,
           itemState: i.str('state'),
+          target: iap,
         ),
+      );
+    } else {
+      items.add(
+        DraftEntry(kind: DraftItemKind.other, targetId: i.id, name: 'Not identified by the API', itemId: i.id, itemState: i.str('state')),
       );
     }
   }
@@ -384,9 +430,6 @@ class DraftActions {
       client.post('/v1/reviewSubmissionItems', draftItemBody(submissionId, e.kind, e.targetId));
 
   Future<void> remove(DraftEntry e) => client.delete('/v1/reviewSubmissionItems/${e.itemId}');
-
-  /// Sends an in-app purchase to review through its own submission. It is not part of the draft.
-  Future<void> submitInAppPurchase(String iapId) => client.post('/v1/inAppPurchaseSubmissions', iapSubmissionBody(iapId));
 
   Future<void> submit(String submissionId) => client.patch('/v1/reviewSubmissions/$submissionId', submitBody(submissionId));
 

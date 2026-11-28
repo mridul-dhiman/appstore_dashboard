@@ -115,16 +115,6 @@ class _DraftBodyState extends State<_DraftBody> {
 
   Future<void> _remove(DraftEntry e) => _run('Removed ${e.name} from the draft.', () => _actions.remove(e));
 
-  Future<void> _submitIap(DraftEntry e) async {
-    final ok = await _confirm(
-      'Submit ${e.name}?',
-      'In-app purchases go to App Review through their own submission, not the draft. If this is the app\'s first '
-          'in-app purchase, Apple holds it until the next app version is submitted.',
-      'Submit',
-    );
-    if (ok) await _run('${e.name} submitted for review.', () => _actions.submitInAppPurchase(e.targetId));
-  }
-
   Future<void> _submit() async {
     final items = d.items;
     final ok = await _confirm(
@@ -476,7 +466,7 @@ class _DraftBodyState extends State<_DraftBody> {
       DraftItemKind.version: 'APP STORE VERSIONS',
       DraftItemKind.event: 'IN-APP EVENTS',
       DraftItemKind.productPage: 'CUSTOM PRODUCT PAGES',
-      DraftItemKind.inAppPurchase: 'IN-APP PURCHASES · SUBMITTED ON THEIR OWN',
+      DraftItemKind.inAppPurchase: 'IN-APP PURCHASES',
     };
     final pickedCount = _picked.length;
     return Card(
@@ -503,10 +493,17 @@ class _DraftBodyState extends State<_DraftBody> {
             for (final g in titles.entries)
               if (groups[g.key] case final list?) ...[
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
-                  child: Text(
-                    g.value,
-                    style: TextStyle(color: k.muted, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.6),
+                  padding: EdgeInsets.fromLTRB(4, list.length > 1 ? 10 : 18, 4, list.length > 1 ? 0 : 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          g.value,
+                          style: TextStyle(color: k.muted, fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.6),
+                        ),
+                      ),
+                      if (list.length > 1) _selectAll(list),
+                    ],
                   ),
                 ),
                 Container(
@@ -522,7 +519,7 @@ class _DraftBodyState extends State<_DraftBody> {
                   ),
                 ),
               ],
-            if (groups.keys.any((g) => g != DraftItemKind.inAppPurchase)) ...[
+            if (groups.isNotEmpty) ...[
               const SizedBox(height: 16),
               Divider(color: k.line),
               const SizedBox(height: 8),
@@ -552,24 +549,31 @@ class _DraftBodyState extends State<_DraftBody> {
     );
   }
 
+  /// Ticks (or clears) every ready item of one group, so dozens of in-app purchases need not be picked one by one.
+  Widget _selectAll(List<DraftEntry> list) {
+    final ready = [
+      for (final e in list)
+        if (e.ready) e.targetId,
+    ];
+    final all = ready.isNotEmpty && ready.every(_picked.contains);
+    return TextButton(
+      onPressed: ready.isEmpty || _busy ? null : () => setState(() => all ? _picked.removeAll(ready) : _picked.addAll(ready)),
+      child: Text(all ? 'Clear' : 'Select all ${ready.length}'),
+    );
+  }
+
   Widget _addRow(DraftEntry e) {
     final k = Tokens.of(context);
-    final iap = e.kind == DraftItemKind.inAppPurchase;
     return Opacity(
       opacity: e.ready ? 1 : 0.6,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Row(
           children: [
-            if (iap)
-              const SizedBox(width: 40, child: Icon(Icons.shopping_bag_outlined, size: 18))
-            else
-              Checkbox(
-                value: _picked.contains(e.targetId),
-                onChanged: e.ready && !_busy
-                    ? (v) => setState(() => v == true ? _picked.add(e.targetId) : _picked.remove(e.targetId))
-                    : null,
-              ),
+            Checkbox(
+              value: _picked.contains(e.targetId),
+              onChanged: e.ready && !_busy ? (v) => setState(() => v == true ? _picked.add(e.targetId) : _picked.remove(e.targetId)) : null,
+            ),
             const SizedBox(width: 4),
             Expanded(
               child: Text.rich(
@@ -596,7 +600,6 @@ class _DraftBodyState extends State<_DraftBody> {
               Flexible(
                 child: FittedBox(fit: BoxFit.scaleDown, child: StatusBadge(e.state ?? 'READY')),
               ),
-            if (iap) ...[const SizedBox(width: 8), TextButton(onPressed: _busy ? null : () => _submitIap(e), child: const Text('Submit…'))],
           ],
         ),
       ),

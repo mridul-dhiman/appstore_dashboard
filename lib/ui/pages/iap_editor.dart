@@ -16,8 +16,17 @@ import '../widgets.dart';
 /// Edit one in-app purchase: its metadata, localizations, price, availability and App Review screenshot. Edits are
 /// kept on the page and sent together with Save changes.
 class IapEditor extends StatefulWidget {
-  const IapEditor({super.key, required this.client, required this.iapId, required this.onBack, this.onChanged, this.onDirtyChanged});
+  const IapEditor({
+    super.key,
+    required this.client,
+    required this.appId,
+    required this.iapId,
+    required this.onBack,
+    this.onChanged,
+    this.onDirtyChanged,
+  });
   final AscClient client;
+  final String appId;
   final String iapId;
 
   /// Back to the list. The editor asks first when there are unsaved edits.
@@ -140,14 +149,15 @@ class _IapEditorState extends State<IapEditor> {
     final ok = await _confirm(
       title: 'Submit for review?',
       body:
-          'This sends ${d.name} to App Review on its own. A first in-app purchase has to be submitted together with an app '
-          'version instead; Apple will refuse it here if that applies.',
+          'This adds ${d.name} to the app\'s draft review submission and submits it, so it shows on the App Review page. '
+          'Other in-app purchases already in the draft go too. A first in-app purchase has to be submitted together with '
+          'an app version instead; Apple will refuse it here if that applies.',
       action: 'Submit',
     );
     if (!ok) return;
     setState(() => _busy = true);
     try {
-      await IapSaver(widget.client).submit(widget.iapId);
+      await IapSaver(widget.client).submit(widget.appId, widget.iapId);
       widget.onChanged?.call();
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Submitted for review.')));
       await _load();

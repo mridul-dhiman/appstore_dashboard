@@ -38,6 +38,7 @@ FakeAsc fakeApp({bool withDraft = true}) => FakeAsc((r) {
       return json({
         'data': [
           res('reviewSubmissionItems', 'RI1', {'state': 'READY_FOR_REVIEW'}, {'appStoreVersion': rel('appStoreVersions', 'V1')}),
+          res('reviewSubmissionItems', 'RI2', {'state': 'READY_FOR_REVIEW'}, {'inAppPurchaseVersion': rel('inAppPurchaseVersions', 'IV2')}),
         ],
         'included': [
           res('appStoreVersions', 'V1', {'versionString': '1.1.0', 'appStoreState': 'WAITING_FOR_REVIEW'}),
@@ -124,12 +125,35 @@ FakeAsc fakeApp({bool withDraft = true}) => FakeAsc((r) {
     if (p.startsWith('/v1/apps/APP/inAppPurchasesV2')) {
       return json({
         'data': [
-          res('inAppPurchases', 'I1', {
-            'name': 'Coins 100',
-            'productId': 'com.acme.coins100',
-            'inAppPurchaseType': 'CONSUMABLE',
-            'state': 'READY_TO_SUBMIT',
-          }),
+          res(
+            'inAppPurchases',
+            'I1',
+            {'name': 'Coins 100', 'productId': 'com.acme.coins100', 'inAppPurchaseType': 'CONSUMABLE', 'state': 'READY_TO_SUBMIT'},
+            {
+              'versions': {
+                'data': [
+                  {'type': 'inAppPurchaseVersions', 'id': 'IV1'},
+                ],
+              },
+            },
+          ),
+          // Already sent (the deprecated way): its version is waiting, so it is not offered.
+          res(
+            'inAppPurchases',
+            'I2',
+            {'name': 'Coins 500', 'productId': 'com.acme.coins500', 'inAppPurchaseType': 'CONSUMABLE', 'state': 'WAITING_FOR_REVIEW'},
+            {
+              'versions': {
+                'data': [
+                  {'type': 'inAppPurchaseVersions', 'id': 'IV2'},
+                ],
+              },
+            },
+          ),
+        ],
+        'included': [
+          res('inAppPurchaseVersions', 'IV1', {'version': 1, 'state': 'PREPARE_FOR_SUBMISSION'}),
+          res('inAppPurchaseVersions', 'IV2', {'version': 1, 'state': 'WAITING_FOR_REVIEW'}),
         ],
       });
     }
@@ -153,7 +177,11 @@ void main() {
     expect((b['relationships'] as Map)['reviewSubmission'], rel('reviewSubmissions', 'D1'));
     expect((b['relationships'] as Map)['appCustomProductPageVersion'], rel('appCustomProductPageVersions', 'CPV1'));
     expect(((draftItemBody('D1', DraftItemKind.event, 'E1')['data'] as Map)['relationships'] as Map)['appEvent'], rel('appEvents', 'E1'));
-    expect(() => draftItemBody('D1', DraftItemKind.inAppPurchase, 'I1'), throwsArgumentError);
+    expect(
+      ((draftItemBody('D1', DraftItemKind.inAppPurchase, 'IV1')['data'] as Map)['relationships'] as Map)['inAppPurchaseVersion'],
+      rel('inAppPurchaseVersions', 'IV1'),
+    );
+    expect(() => draftItemBody('D1', DraftItemKind.other, 'X'), throwsArgumentError);
   });
 
   test('the overview reads the draft, what can be added and the history', () async {
@@ -164,10 +192,12 @@ void main() {
     expect(d.items.first.ready, isTrue);
     expect(d.blocked.single.problem, 'Draft — complete it first');
     // Already in the draft: not offered again. The product page and the in-app purchase are.
-    expect(d.addable.map((e) => '${e.kind.name}:${e.targetId}'), ['productPage:CPV1', 'inAppPurchase:I1']);
+    expect(d.addable.map((e) => '${e.kind.name}:${e.targetId}'), ['productPage:CPV1', 'inAppPurchase:IV1']);
     // With App Review: loaded with its items. History: newest first, items loaded later.
     expect(d.open.single.id, 'R1');
-    expect(d.open.single.items!.single.title, 'App Store Version · 1.1.0');
+    expect(d.open.single.items!.map((i) => i.title), ['App Store Version · 1.1.0', 'In-App Purchase · Coins 500']);
+    expect(d.open.single.items!.last.detail, 'com.acme.coins500 · consumable');
+    expect(d.open.single.items!.last.state, 'WAITING_FOR_REVIEW');
     expect(d.unresolved, isNull);
     expect(d.history.map((s) => s.id), ['S0', 'S1']);
     expect(d.history.first.by, 'Sam Lee');

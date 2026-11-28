@@ -2,9 +2,11 @@ import 'dart:typed_data';
 
 import 'asc_client.dart';
 import 'asset_upload.dart';
+import 'draft_submission.dart';
 import 'iap_creator.dart';
 import 'models.dart';
 import 'pricing.dart';
+import 'submission.dart';
 
 /// Apple's limit for the App Review note on an in-app purchase.
 const iapReviewNoteMax = 4000;
@@ -197,17 +199,6 @@ Map<String, dynamic> iapScreenshotCommitBody(String shotId, String md5) => {
     'type': 'inAppPurchaseAppStoreReviewScreenshots',
     'id': shotId,
     'attributes': {'uploaded': true, 'sourceFileChecksum': md5},
-  },
-};
-
-Map<String, dynamic> iapSubmissionBody(String iapId) => {
-  'data': {
-    'type': 'inAppPurchaseSubmissions',
-    'relationships': {
-      'inAppPurchaseV2': {
-        'data': {'type': 'inAppPurchases', 'id': iapId},
-      },
-    },
   },
 };
 
@@ -483,7 +474,54 @@ class IapSaver {
   }
 
   /// Submits the purchase for review on its own. Apple requires a first in-app purchase to go with an app version.
-  Future<void> submit(String iapId) => client.post('/v1/inAppPurchaseSubmissions', iapSubmissionBody(iapId));
+  /// Sends [iapId] to App Review the way App Store Connect does since API 4.4.1: its open version goes into the app's
+  /// draft review submission (created when there is none), and the draft is submitted. The deprecated
+  /// `inAppPurchaseSubmissions` call marked a purchase "Waiting for Review" without putting it in any submission, so it
+  /// never showed on the App Review page.
+  ///
+  /// A draft that already holds anything but in-app purchases (a version, an event, a product page) is refused rather
+  /// than sending those to review unasked; other in-app purchases in it go to review too. Returns the submission id.
+  Future<String> submit(String appId, String iapId, {String platform = 'IOS'}) async {
+    final versions = await client.page('/v2/inAppPurchases/$iapId/versions', {'limit': '20'});
+    final version = versions.data.where((v) => iapSubmittableVersionStates.contains(v.str('state'))).firstOrNull;
+    if (version == null) {
+      final states = {for (final v in versions.data) prettyState(v.str('state'))}.join(', ');
+      throw AscException(
+        'This in-app purchase has no version that can go to review${states.isEmpty ? '' : ' (it is $states)'}. Only a '
+        'version in Prepare for Submission or Developer Rejected can be submitted. One waiting for review can be '
+        'withdrawn with Remove from Review in App Store Connect.',
+      );
+    }
+    final open = await listActiveSubmissions(client, appId, platform: platform, states: 'READY_FOR_REVIEW,UNRESOLVED_ISSUES');
+    if (open.any((s) => s.isUnresolved)) {
+      throw AscException(
+        'Another review submission for this app has unresolved issues from App Review. Apple accepts no new submission '
+        'until that one is resubmitted or its items are removed in App Store Connect.',
+      );
+    }
+    final draft = open.where((s) => s.isDraft).firstOrNull;
+    final String id;
+    var contained = false;
+    if (draft != null) {
+      id = draft.resource.id;
+      final items = await client.page('/v1/reviewSubmissions/$id/items', {'include': 'inAppPurchaseVersion', 'limit': '50'});
+      final others = items.data.where((i) => i.relId('inAppPurchaseVersion') == null).length;
+      if (others > 0) {
+        throw AscException(
+          'There is already a draft review submission for this app with $others item${others == 1 ? '' : 's'} that '
+          '${others == 1 ? 'is' : 'are'} not an in-app purchase (a version, an in-app event or a product page). '
+          'Submitting would send ${others == 1 ? 'it' : 'them'} to App Review too. Remove ${others == 1 ? 'it' : 'them'} '
+          'from the draft, or submit the draft, first.',
+        );
+      }
+      contained = items.data.any((i) => i.relId('inAppPurchaseVersion') == version.id);
+    } else {
+      id = (await client.post('/v1/reviewSubmissions', submissionCreateBody(appId, platform))).data.first.id;
+    }
+    if (!contained) await client.post('/v1/reviewSubmissionItems', draftItemBody(id, DraftItemKind.inAppPurchase, version.id));
+    await client.patch('/v1/reviewSubmissions/$id', submitBody(id));
+    return id;
+  }
 
   /// Deletes the purchase. Its product ID can never be used again.
   Future<void> delete(String iapId) => client.delete('/v2/inAppPurchases/$iapId');

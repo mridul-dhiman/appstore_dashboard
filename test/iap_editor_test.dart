@@ -120,7 +120,96 @@ void main() {
       'id': 'S1',
       'attributes': {'uploaded': true, 'sourceFileChecksum': 'abc'},
     });
-    expect(((iapSubmissionBody('I1')['data'] as Map)['relationships'] as Map)['inAppPurchaseV2'], rel('inAppPurchases', 'I1'));
+  });
+
+  group('submitting goes through a review submission', () {
+    /// [versionState] of the purchase's only version; [draftItems] relationships of the items in an existing draft
+    /// (null: no draft).
+    FakeAsc fake({String versionState = 'PREPARE_FOR_SUBMISSION', List<Map<String, dynamic>>? draftItems, bool unresolved = false}) =>
+        FakeAsc((r) {
+          final p = r.path;
+          if (r.method == 'GET' && p.startsWith('/v2/inAppPurchases/I1/versions')) {
+            return json({
+              'data': [
+                res('inAppPurchaseVersions', 'IV1', {'version': 1, 'state': versionState}),
+              ],
+            });
+          }
+          if (r.method == 'GET' && p.startsWith('/v1/reviewSubmissions?')) {
+            return json({
+              'data': [
+                if (draftItems != null) res('reviewSubmissions', 'D1', {'state': 'READY_FOR_REVIEW', 'platform': 'IOS'}),
+                if (unresolved) res('reviewSubmissions', 'U1', {'state': 'UNRESOLVED_ISSUES', 'platform': 'IOS'}),
+              ],
+            });
+          }
+          if (r.method == 'GET' && p.startsWith('/v1/reviewSubmissions/D1/items')) {
+            return json({
+              'data': [
+                for (final (i, rels) in (draftItems ?? const <Map<String, dynamic>>[]).indexed)
+                  res('reviewSubmissionItems', 'IT$i', {'state': 'READY_FOR_REVIEW'}, rels),
+              ],
+            });
+          }
+          if (r.method == 'GET' && p.startsWith('/v1/reviewSubmissions/U1/items')) return json({'data': []});
+          if (r.method == 'POST' && p == '/v1/reviewSubmissions') {
+            return json({
+              'data': res('reviewSubmissions', 'D9', {'state': 'READY_FOR_REVIEW'}),
+            }, 201);
+          }
+          if (r.method == 'POST') return json({'data': res('x', 'x', {})}, 201);
+          if (r.method == 'PATCH') return json({'data': res('x', 'x', {})});
+          return null;
+        });
+    List<String> writes(FakeAsc f) => [
+      for (final r in f.log)
+        if (r.method != 'GET') '${r.method} ${r.path}',
+    ];
+
+    test('without a draft: creates one, adds the purchase version and submits it', () async {
+      final f = fake();
+      expect(await IapSaver(f.client).submit('APP', 'I1'), 'D9');
+      expect(writes(f), ['POST /v1/reviewSubmissions', 'POST /v1/reviewSubmissionItems', 'PATCH /v1/reviewSubmissions/D9']);
+      final item = f.log.firstWhere((r) => r.path == '/v1/reviewSubmissionItems').body!['data'] as Map;
+      expect((item['relationships'] as Map)['inAppPurchaseVersion'], rel('inAppPurchaseVersions', 'IV1'));
+      expect((item['relationships'] as Map)['reviewSubmission'], rel('reviewSubmissions', 'D9'));
+      expect(f.log.any((r) => r.path.contains('inAppPurchaseSubmissions')), isFalse);
+    });
+
+    test('reuses a draft that holds only in-app purchases, and does not add the version twice', () async {
+      final f = fake(
+        draftItems: [
+          {'inAppPurchaseVersion': rel('inAppPurchaseVersions', 'IV7')},
+          {'inAppPurchaseVersion': rel('inAppPurchaseVersions', 'IV1')},
+        ],
+      );
+      expect(await IapSaver(f.client).submit('APP', 'I1'), 'D1');
+      expect(writes(f), ['PATCH /v1/reviewSubmissions/D1']);
+    });
+
+    test('refuses a draft with an app version in it, an unresolved submission, and a version already in review', () async {
+      final withVersion = fake(
+        draftItems: [
+          {'appStoreVersion': rel('appStoreVersions', 'V1')},
+        ],
+      );
+      await expectLater(
+        IapSaver(withVersion.client).submit('APP', 'I1'),
+        throwsA(predicate((e) => '$e'.contains('not an in-app purchase'))),
+      );
+      expect(writes(withVersion), isEmpty);
+
+      final rejected = fake(unresolved: true);
+      await expectLater(IapSaver(rejected.client).submit('APP', 'I1'), throwsA(predicate((e) => '$e'.contains('unresolved issues'))));
+      expect(writes(rejected), isEmpty);
+
+      final waiting = fake(versionState: 'WAITING_FOR_REVIEW');
+      await expectLater(
+        IapSaver(waiting.client).submit('APP', 'I1'),
+        throwsA(predicate((e) => '$e'.contains('(it is waiting for review)') && '$e'.contains('Remove from Review'))),
+      );
+      expect(writes(waiting), isEmpty);
+    });
   });
 
   test('loads the purchase, its localizations, price, availability and screenshot', () async {
@@ -217,7 +306,7 @@ void main() {
       MaterialApp(
         theme: buildTheme(Brightness.light),
         home: Scaffold(
-          body: IapEditor(client: f.client, iapId: 'I1', onBack: () {}),
+          body: IapEditor(client: f.client, appId: 'APP', iapId: 'I1', onBack: () {}),
         ),
       ),
     );

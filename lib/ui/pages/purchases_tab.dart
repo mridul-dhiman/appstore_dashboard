@@ -41,6 +41,7 @@ class _PurchasesTabState extends State<_PurchasesTab> {
       return IapEditor(
         key: ValueKey(id),
         client: client,
+        appId: appId,
         iapId: id,
         onBack: () => setState(() => _editing = null),
         onChanged: _reload.reload,
