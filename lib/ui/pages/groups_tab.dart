@@ -9,6 +9,7 @@ import '../../api/testflight.dart';
 import '../qr_view.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'what_to_test_dialog.dart';
 
 part 'group_detail.dart';
 part 'groups_dialogs.dart';
@@ -165,6 +166,7 @@ class _GroupsTabState extends State<GroupsTab> {
                   : _GroupDetail(
                       key: ValueKey(selected.id),
                       client: widget.client,
+                      appId: widget.appId,
                       group: selected,
                       builds: d.builds,
                       onChanged: _reload.reload,

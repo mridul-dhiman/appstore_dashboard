@@ -26,6 +26,7 @@ import 'pricing_tab.dart';
 import 'reviews_tab.dart';
 import 'submit_tab.dart';
 import 'upload_tab.dart';
+import 'what_to_test_dialog.dart';
 
 part 'builds_tab.dart';
 part 'purchases_tab.dart';

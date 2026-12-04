@@ -327,6 +327,16 @@ class _BuildsTabState extends State<_BuildsTab> {
       ? '${d.inHours} h ${d.inMinutes % 60} min'
       : '${d.inDays} d';
 
+  Future<void> _whatToTest(Resource b, String label) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => WhatToTestDialog(client: widget.client, appId: widget.appId, buildId: b.id, title: label),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('What to Test saved for $label.')));
+    }
+  }
+
   Widget _buildRow(BuildContext context, ResourcePage p, Resource b) {
     final expired = b.flag('expired') == true;
     final detail = _data?.details[b.id];
@@ -388,6 +398,12 @@ class _BuildsTabState extends State<_BuildsTab> {
           ),
           if (!expired) ...[
             const SizedBox(width: 10),
+            OutlinedButton.icon(
+              onPressed: () => _whatToTest(b, label),
+              icon: const Icon(Icons.edit_note, size: 18),
+              label: const Text('What to Test'),
+            ),
+            const SizedBox(width: 8),
             _expiring.contains(b.id)
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : OutlinedButton.icon(

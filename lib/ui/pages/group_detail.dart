@@ -4,12 +4,14 @@ class _GroupDetail extends StatefulWidget {
   const _GroupDetail({
     super.key,
     required this.client,
+    required this.appId,
     required this.group,
     required this.builds,
     required this.onChanged,
     required this.onDeleted,
   });
   final AscClient client;
+  final String appId;
   final Resource group;
   final List<AppBuild> builds;
   final VoidCallback onChanged;
@@ -166,6 +168,14 @@ class _GroupDetailState extends State<_GroupDetail> {
       inGroup ? 'Build removed from the group.' : 'Build added to the group.',
     );
     _members.reload();
+  }
+
+  Future<void> _whatToTest(AppBuild b) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => WhatToTestDialog(client: widget.client, appId: widget.appId, buildId: b.id, title: b.label),
+    );
+    if (saved == true && mounted) _toast('What to Test saved for ${b.label}.');
   }
 
   Future<void> _submitReview(AppBuild b) async {
@@ -488,6 +498,15 @@ class _GroupDetailState extends State<_GroupDetail> {
                                         style: small,
                                         onPressed: () => _submitReview(b),
                                         child: const Text('Submit for beta review'),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    if (b.usable) ...[
+                                      OutlinedButton.icon(
+                                        style: small,
+                                        onPressed: () => _whatToTest(b),
+                                        icon: const Icon(Icons.edit_note, size: 16),
+                                        label: const Text('What to Test'),
                                       ),
                                       const SizedBox(width: 8),
                                     ],

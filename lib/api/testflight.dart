@@ -197,6 +197,58 @@ Future<void> expireBuild(AscClient c, String id) async {
   await c.patch('/v1/builds/$id', expireBuildBody(id));
 }
 
+// ---- What to Test: the notes testers see for a build in TestFlight, one per language ----------------------------------
+
+/// Apple's limit on a build's What to Test text.
+const whatToTestMax = 4000;
+
+/// The build's What to Test entries (betaBuildLocalizations), one per locale. Apple usually creates one in the app's
+/// primary language when the build is processed, with no text yet.
+Future<List<Resource>> loadWhatToTest(AscClient c, String buildId) async =>
+    (await c.all('/v1/builds/$buildId/betaBuildLocalizations', {'limit': '50'})).data;
+
+Future<String?> loadPrimaryLocale(AscClient c, String appId) async =>
+    (await c.page('/v1/apps/$appId', {'fields[apps]': 'primaryLocale'})).data.first.str('primaryLocale');
+
+Map<String, dynamic> whatToTestCreateBody(String buildId, String locale, String text) => {
+  'data': {
+    'type': 'betaBuildLocalizations',
+    'attributes': {'locale': locale, 'whatsNew': text},
+    'relationships': {
+      'build': {
+        'data': {'type': 'builds', 'id': buildId},
+      },
+    },
+  },
+};
+
+Map<String, dynamic> whatToTestUpdateBody(String localizationId, String text) => {
+  'data': {
+    'type': 'betaBuildLocalizations',
+    'id': localizationId,
+    'attributes': {'whatsNew': text},
+  },
+};
+
+/// Saves [text] as the build's What to Test in [locale]: updates the existing entry, or creates one when the build has
+/// none in that language.
+Future<void> saveWhatToTest(
+  AscClient c, {
+  required String buildId,
+  String? localizationId,
+  required String locale,
+  required String text,
+}) async {
+  if (text.length > whatToTestMax) {
+    throw AscException('What to Test is ${text.length} characters; Apple allows $whatToTestMax.');
+  }
+  if (localizationId != null) {
+    await c.patch('/v1/betaBuildLocalizations/$localizationId', whatToTestUpdateBody(localizationId, text));
+  } else {
+    await c.post('/v1/betaBuildLocalizations', whatToTestCreateBody(buildId, locale, text));
+  }
+}
+
 /// A delivery to App Store Connect. While Apple processes it there is no build yet, so `/v1/builds` does not list it:
 /// only `/v1/apps/{id}/buildUploads` does. Without this a fresh upload is invisible until processing ends.
 class BuildUpload {
